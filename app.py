@@ -68,6 +68,8 @@ class App:
         self.kind_var = tk.StringVar(value="video")
         ttk.Radiobutton(kind, text="视频（最高画质）", variable=self.kind_var, value="video").pack(side="left")
         ttk.Radiobutton(kind, text="只要音乐（导出 MP3）", variable=self.kind_var, value="audio").pack(side="left", padx=(16, 0))
+        self.autowm_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(kind, text="下载后自动去水印", variable=self.autowm_var).pack(side="left", padx=(16, 0))
 
         bar = ttk.Frame(f)
         bar.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(0, 8))
@@ -99,15 +101,16 @@ class App:
             return
         outdir = self.out_var.get().strip() or DEFAULT_OUT
         audio_only = self.kind_var.get() == "audio"
+        auto_wm = bool(self.autowm_var.get()) and not audio_only
         self.btn_dl.config(state="disabled")
         self.prog_dl["value"] = 0
         self._append_log("dl", "开始下载：" + url)
-        threading.Thread(target=self._dl_worker, args=(url, outdir, audio_only), daemon=True).start()
+        threading.Thread(target=self._dl_worker, args=(url, outdir, audio_only, auto_wm), daemon=True).start()
 
-    def _dl_worker(self, url, outdir, audio_only):
+    def _dl_worker(self, url, outdir, audio_only, auto_wm=False):
         try:
             path, title = core.download_media(
-                url, outdir, audio_only=audio_only,
+                url, outdir, audio_only=audio_only, auto_watermark=auto_wm,
                 progress_cb=lambda v: self.q.put(("prog", "dl", v)),
                 log_cb=lambda m: self.q.put(("log", "dl", m)),
             )
