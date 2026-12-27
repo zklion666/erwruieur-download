@@ -1,0 +1,45 @@
+name: Build Windows EXE
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: 1. 取代码
+        uses: actions/checkout@v4
+
+      - name: 2. 装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 3. 装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 4. 检查依赖能否导入
+        run: |
+          python -c "import tkinter, yt_dlp, imageio_ffmpeg; print('deps ok')"
+
+      - name: 5. 打包 exe
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed --name TestDownload --collect-all yt_dlp --collect-all imageio_ffmpeg app.py
+
+      - name: 6. 改成中文文件名
+        shell: pwsh
+        run: |
+          Copy-Item "dist/TestDownload.exe" "dist/测试下载.exe"
+
+      - name: 7. 上传成品
+        uses: actions/upload-artifact@v4
+        with:
+          name: 测试下载-windows
+          path: dist/测试下载.exe
+          if-no-files-found: error
