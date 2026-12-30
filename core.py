@@ -7,10 +7,8 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
-import urllib.parse
 import urllib.request
 
 URL_RE = re.compile(r'https?://[^\s<>"\'\u4e00-\u9fff]+')
@@ -545,11 +543,6 @@ def download_media(url, outdir, audio_only=False, progress_cb=None, log_cb=None,
                         "可以试试在快手 App 里重新“分享 → 复制链接”再粘一次；"
                         "如果还是不行，把这条链接发给我看看。" % exc
                     )
-        elif _is_youtube(url):
-            path, title = _download_youtube(
-                url, workdir, audio_only=audio_only,
-                progress_cb=progress_cb, log_cb=log_cb,
-            )
         else:
             path, title = _download_ytdlp(url, workdir, audio_only, progress_cb, log_cb)
 
@@ -575,171 +568,7 @@ def download_media(url, outdir, audio_only=False, progress_cb=None, log_cb=None,
             shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-# ---------------- 油管（YouTube） ----------------
-
-YOUTUBE_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com")
-
-
-def _is_youtube(url):
-    host = (urllib.parse.urlsplit(url).netloc or "").lower()
-    return any(host == h or host.endswith("." + h) for h in YOUTUBE_HOSTS)
-
-
-def _find_js_runtime():
-    """找随程序一起带的 JS 小引擎（qjs），油管算签名要用。找不到返回 None。"""
-    names = ("qjs.exe", "qjs") if os.name == "nt" else ("qjs",)
-    dirs = []
-    if getattr(sys, "_MEIPASS", None):
-        dirs.append(sys._MEIPASS)
-    try:
-        dirs.append(os.path.dirname(os.path.abspath(sys.executable)))
-    except Exception:
-        pass
-    dirs.append(os.path.dirname(os.path.abspath(__file__)))
-    for d in dirs:
-        for n in names:
-            p = os.path.join(d, n)
-            if os.path.isfile(p):
-                return p
-    return shutil.which("qjs")
-
-
-QJS_URL = ("https://github.com/quickjs-ng/quickjs/releases/download/v0.12.1/"
-           "qjs-windows-x86_64.exe")
-QJS_MIN_SIZE = 500000
-_JS_RUNTIME_PATH = None
-_JS_RUNTIME_CHECKED = False
-
-
-def _js_runtime_cache_file():
-    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    return os.path.join(base, "TestDownload", "qjs.exe")
-
-
-def _get_js_runtime(log_cb=None, allow_download=False):
-    """拿到可用的 JS 小引擎路径：先找自带的，找不到（Windows 上）就下一次存起来。"""
-    global _JS_RUNTIME_PATH, _JS_RUNTIME_CHECKED
-    if not _JS_RUNTIME_CHECKED:
-        _JS_RUNTIME_PATH = _find_js_runtime()
-        _JS_RUNTIME_CHECKED = True
-    if _JS_RUNTIME_PATH:
-        return _JS_RUNTIME_PATH
-    if not allow_download or os.name != "nt":
-        return None
-
-    dst = _js_runtime_cache_file()
-    try:
-        if os.path.isfile(dst) and os.path.getsize(dst) > QJS_MIN_SIZE:
-            _JS_RUNTIME_PATH = dst
-            return dst
-    except Exception:
-        pass
-    try:
-        if log_cb:
-            log_cb("第一次下油管，正在准备一个小引擎（只下一次，约 2MB）…")
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        req = urllib.request.Request(QJS_URL, headers={"User-Agent": MOBILE_UA})
-        tmp = dst + ".part"
-        with urllib.request.urlopen(req, timeout=90) as resp, open(tmp, "wb") as f:
-            shutil.copyfileobj(resp, f)
-        if os.path.getsize(tmp) > QJS_MIN_SIZE:
-            os.replace(tmp, dst)
-            _JS_RUNTIME_PATH = dst
-            if log_cb:
-                log_cb("小引擎准备好了。")
-            return dst
-        try:
-            os.remove(tmp)
-        except Exception:
-            pass
-    except Exception as exc:
-        if log_cb:
-            log_cb("小引擎没准备好（%s），先按没有它继续试…" % exc)
-    return None
-
-
-def _find_cookies_file():
-    """如果程序旁边放了 cookies.txt（浏览器导出的登录信息），就自动用上。"""
-    dirs = []
-    try:
-        dirs.append(os.path.dirname(os.path.abspath(sys.executable)))
-    except Exception:
-        pass
-    dirs.append(os.path.dirname(os.path.abspath(__file__)))
-    for d in dirs:
-        p = os.path.join(d, "cookies.txt")
-        if os.path.isfile(p) and os.path.getsize(p) > 0:
-            return p
-    return None
-
-
-_YOUTUBE_DEAD_WORDS = (
-    "video unavailable", "this video is unavailable", "private video",
-    "has been removed", "account associated with this video has been terminated",
-    "is not available in your country", "blocked it in your country",
-)
-
-
-def _youtube_error_is_hopeless(msg):
-    low = (msg or "").lower()
-    return any(w in low for w in _YOUTUBE_DEAD_WORDS)
-
-
-def _download_youtube(url, outdir, audio_only=False, progress_cb=None, log_cb=None):
-    """油管专用：先按默认走；被“请登录/不是机器人”拦住时，换客户端、借浏览器登录状态再试。"""
-    _get_js_runtime(log_cb=log_cb, allow_download=True)
-    attempts = []
-    cookies_file = _find_cookies_file()
-    if cookies_file:
-        attempts.append(("用程序旁边的 cookies.txt", {"cookiefile": cookies_file}))
-    attempts.append(("常规方式", {}))
-    attempts.append(("换电视/嵌入播放器的方式", {
-        "extractor_args": {"youtube": {"player_client": ["tv", "web_embedded", "mweb"]}},
-    }))
-    for br, label in (("edge", "Edge"), ("chrome", "Chrome"), ("firefox", "Firefox")):
-        attempts.append(("借用 %s 浏览器里的登录状态" % label, {"cookiesfrombrowser": (br,)}))
-
-    last_err = None
-    for i, (name, extra) in enumerate(attempts):
-        if i:
-            if log_cb:
-                log_cb("油管这条被拦了一下，换成「%s」再试…" % name)
-            extra = dict(extra or {})
-            extra["retries"] = 1
-            extra["extractor_retries"] = 1
-        try:
-            path, title = _download_ytdlp(url, outdir, audio_only, progress_cb, log_cb,
-                                          extra_opts=extra)
-            if i:
-                if log_cb:
-                    log_cb("成了，用的是「%s」。" % name)
-            return path, title
-        except Exception as exc:
-            last_err = exc
-            msg = str(exc)
-            if _youtube_error_is_hopeless(msg):
-                break
-
-    low = str(last_err or "").lower()
-    if "sign in" in low or "not a bot" in low or "login" in low or "confirm" in low:
-        raise RuntimeError(
-            "油管把这次下载当成“机器人”拦下来了，要求先登录验证。\n"
-            "可以这样试：\n"
-            "1) 在电脑浏览器里打开 youtube.com 登录一次，关掉浏览器后再点“开始下载”；\n"
-            "2) 如果还是拦，就在浏览器装个导出 cookies 的小插件，把导出的 cookies.txt 放到程序（exe）同一个文件夹里，再试；\n"
-            "3) 也可以先用浏览器把视频下到本地，再用软件的“视频去水印”页处理。"
-        )
-    if _youtube_error_is_hopeless(str(last_err)):
-        raise RuntimeError("这条油管视频看不了：可能已删除、设为私享，或者你所在网络打不开。\n"
-                           "可以换个浏览器/网络再试，或者换一条视频。")
-    raise RuntimeError(
-        "这条油管视频没下成功：%s\n"
-        "可以先确认浏览器能不能正常打开这条视频；能打开的话，把报错发我看看。" % last_err
-    )
-
-
-def _download_ytdlp(url, outdir, audio_only=False, progress_cb=None, log_cb=None,
-                    extra_opts=None):
+def _download_ytdlp(url, outdir, audio_only=False, progress_cb=None, log_cb=None):
     import yt_dlp
 
     def hook(d):
@@ -763,19 +592,11 @@ def _download_ytdlp(url, outdir, audio_only=False, progress_cb=None, log_cb=None
         "progress_hooks": [hook],
         "logger": _Logger(log_cb),
     }
-    # 让引擎找到自带的 JS 小引擎（油管靠它算签名，缺了就容易报“请登录”）
-    js_rt = _get_js_runtime()
-    if js_rt:
-        opts["js_runtimes"] = {"quickjs": {"path": js_rt}}
-    # 本地没有现成的求解脚本时，允许临时从 GitHub 取一份（取到会缓存）
-    opts["remote_components"] = ["ejs:github"]
     if audio_only:
         opts["format"] = "bestaudio/best"
     else:
         opts["format"] = "bestvideo*+bestaudio/best"
         opts["merge_output_format"] = "mp4"
-    if extra_opts:
-        opts.update(extra_opts)
 
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=True)

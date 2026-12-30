@@ -52,7 +52,7 @@ class App:
     def _build_download_tab(self):
         f = self.tab_dl
 
-        ttk.Label(f, text="视频链接（抖音 / 快手 / 油管 / 其他网站，也可以直接粘贴整段分享文字）").grid(row=0, column=0, sticky="w")
+        ttk.Label(f, text="视频链接（也可以直接粘贴整段分享文字）").grid(row=0, column=0, sticky="w")
         self.url_var = tk.StringVar()
         e = ttk.Entry(f, textvariable=self.url_var)
         e.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(2, 8))
